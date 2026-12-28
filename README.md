@@ -1,18 +1,95 @@
-# OpenSSH 上游包同步
+# OpenSSH DEB 上游包同步
 
 跟踪 [boypt/openssh-deb](https://github.com/boypt/openssh-deb) 的 release，把上游的 `.tar.gz` 包重新打包成带本仓库 `universal-install.sh` 的 `.tgz`，发布到本仓库的 GitHub Release。amd64/arm64、Ubuntu/Debian 都处理。
 
-## 目录结构
+本仓库与姊妹项目 [openssh-rpms-repack](https://github.com/tttrove/openssh-rpms-repack) 共用同一份 `universal-install.sh`（自动识别目录内的 DEB/RPM 包集），工作流、输出资产结构、SSH 配置策略和文档结构保持一致；区别只在包格式与适用发行版。
+
+> 本项目不是 boypt/openssh-deb 的官方项目，只是基于其 release 重新打包。
+
+## 支持的发行版
+
+以下表格原样引用上游 [boypt/openssh-deb README](https://github.com/boypt/openssh-deb#supported-distributions)：
+
+### Supported Distributions
+
+Prebuilt packages are tested and published via GitHub Actions. Other architectures can be built from source.
+
+| Distribution | Codename | Architectures | Notes |
+| :--- | :--- | :---: | :--- |
+| **Ubuntu 24.04 LTS** | `noble` | `amd64` / `arm64` | ✅ Fully supported |
+| **Ubuntu 22.04 LTS** | `jammy` | `amd64` / `arm64` | ✅ Fully supported |
+| **Ubuntu 20.04 LTS** | `focal` | `amd64` / `arm64` | ✅ Fully supported |
+| **Ubuntu 18.04 LTS** | `bionic` | `amd64` / `arm64` | ✅ Fully supported |
+| **Debian 13** | `trixie` | `amd64` / `arm64` | ✅ Fully supported |
+| **Debian 12** | `bookworm` | `amd64` / `arm64` | ✅ Fully supported |
+| **Debian 11** | `bullseye` | `amd64` / `arm64` | ✅ Fully supported |
+| **Debian 10** | `buster` | `amd64` / `arm64` | ✅ Fully supported |
+| UnionTech OS Server V20 | *based on buster / glibc 2.28* | — | ⚠️ See [extra steps](https://github.com/boypt/openssh-deb#uniontech-os-server-v20) |
+| Kylin V10 SP1 | *based on focal / glibc 2.31* | — | ⚠️ See [extra steps](https://github.com/boypt/openssh-deb#kylin-v10-sp1) |
+
+本仓库会重新打包上游 release 中的全部 `openssh-v*-*.tar.gz` 资产（Ubuntu `bionic` / `focal` / `jammy` / `noble` 与 Debian `buster` / `bullseye` / `bookworm` / `trixie` 的 amd64/arm64）。其中：
+
+- `universal-install.sh` 的自动安装仅支持 Ubuntu 18.04/20.04/22.04/24.04；
+- Debian 包只做打包存档，执行 `install.sh` 会因 OS 检查退出；
+- 表格中的 UOS Server V20 / Kylin V10 SP1 是上游源码构建场景（见上游 extra steps），不在本仓库预构建 Release/自动安装范围内。
+
+## 输出资产与安装
+
+每个上游 `.tar.gz` 生成一个同名 `.tgz`：
 
 ```
-.
-├── .github/workflows/sync-upstream.yml   # GitHub Actions 工作流
-├── scripts/sync-upstream.sh              # 实际执行同步的脚本
-├── universal-install.sh                  # 通用安装脚本（单一维护点）
-├── .gitattributes                        # 强制 LF 行尾
-├── .gitignore                            # 忽略构建产物
-└── README.md
+<upstream-asset-name>.tgz
 ```
+
+例如 `openssh-v10.6p2-2_b1-jammy-amd64.tar.gz` 对应 `openssh-v10.6p2-2_b1-jammy-amd64.tgz`。具体版本、codename 和架构以最新 Release 为准：
+
+https://github.com/tttrove/openssh-deb-repack/releases/latest
+
+Release 附带 `SHA256SUMS`。每个 tgz 包含顶层同名目录，内含上游的全部 deb 以及本仓库最新的 `universal-install.sh`（重命名为 `install.sh`）。
+
+解压后进入目录执行：
+
+```bash
+tar -xzf openssh-v10.6p2-2_b1-jammy-amd64.tgz
+cd openssh-v10.6p2-2_b1-jammy-amd64
+sudo NEEDRESTART_MODE=l bash install.sh
+```
+
+> **生产/Docker 宿主机注意**：共享脚本默认设置 `NEEDRESTART_MODE=l`（仅列出待重启项、不自动重启服务），避免在带 needrestart 的 Ubuntu 等主机上安装 OpenSSH 时被自动重启 docker/containerd 等业务服务；建议执行时显式带上 `NEEDRESTART_MODE=l`，如需自动重启可自行覆盖为 `a`。脚本只会在 `sshd -t` 通过后重启 ssh/sshd。
+
+> **注意**：升级过程会重启 sshd。请保持当前 SSH 会话不要断开，另开一个新会话验证可以登录后再退出旧会话。
+
+## 安装脚本行为
+
+`universal-install.sh` 在安装前备份 `/etc/ssh/sshd_config` 与 `/etc/pam.d/sshd`（`*.before`），安装完成后恢复升级前的配置，再做统一的 SSH 安全算法与登录策略校正：
+
+| 配置 | 作用 |
+|---|---|
+| `PermitRootLogin yes` | 避免新版本默认 `prohibit-password` 导致 root 无法登录，保证远程运维通道 |
+| `UsePAM yes` | 保持 PAM 账户与会话管理 |
+| `HostKeyAlgorithms +ssh-rsa` | 在默认算法上附加 `ssh-rsa`，兼容旧客户端；`+` 表示附加，不替换默认算法 |
+
+三项强制策略会先删除旧活动行，再统一插入到第一个 `Match` 之前，保证属于全局配置。
+
+同时：
+
+- 删除旧的 `KexAlgorithms`、`HostKeyAlgorithms` 行，避免旧算法清单覆盖新版默认值；
+- 删除所有生效的 `GSSAPI*` 配置行（如 `GSSAPIAuthentication`、`GSSAPICleanupCredentials`、`GSSAPIKexAlgorithms`），新版 OpenSSH 已移除 GSS-API 支持，重打包集不含 GSSAPI 模块，保留会在 `sshd -t` 产生 `Unsupported option` 告警；
+- 确保 `sshd_config` 包含 `/etc/ssh/sshd_config.d/*.conf`，并重建 `/etc/ssh/sshd_config.d/99-openssh-repack-defaults.conf`（同时清理旧 `99-elssh-defaults.conf`），只补充旧配置中缺失的 `PermitRootLogin` / `PasswordAuthentication` / `UsePAM`，不覆盖用户显式配置；
+- 清理 OpenSSH 10 已移除的旧指令（如 `Protocol`、`RSAAuthentication` 等），并在 `sshd -t` 报 `Bad configuration option` 或 `Unsupported option` 时自动定位并删除对应指令后重试；同时清理 `/etc/ssh/ssh_config` 中客户端旧指令；
+- 修复旧 10.6p1 `sshd-keygen.service` 的相对路径问题（幂等）；
+- 通过 `sshd -t` 校验后才重启服务；兼容 systemd、SysVinit（EL5/6），在无 systemd 的容器/chroot 测试环境中直接启动 sshd 验证；
+- 默认 `NEEDRESTART_MODE=l`（只列出待重启项、不自动重启服务），避免带 needrestart 的生产 Docker 宿主机在安装 OpenSSH 时被自动重启 docker/containerd 等业务服务；可用环境变量覆盖为 `a`/`i`；
+- 仅从本地包安装，不访问网络：RPM 使用本地 `rpm` 事务，DEB 使用本地 `apt-get install ./xxx.deb`。
+
+DEB 包集额外行为：
+
+- 安装前先清理旧 `sshd_config` 中不被新版识别的指令，避免 dpkg postinst 阶段产生 `Unsupported option` 告警；原始配置保存在 `/etc/ssh/sshd_config.before`；
+- 兼容旧 dpkg 不支持 `--no-rename` 的情况（自动删除该参数并用 xz 重新打包 deb）；
+- 处理 `openssh-server` 的 `apt-mark hold` 状态（临时解除、退出时恢复）；
+- 仅使用本地 `apt-get install ./xxx.deb` 安装，不调用 `apt-get update`，无外网环境可用。
+
+这些是运维兜底策略，不是密码、密钥或账号凭据；脚本里没有主机地址、用户名或密码。建议先在测试机验证。
 
 ## 工作流
 
@@ -25,51 +102,19 @@
 |---|---|---|
 | `upstream_tag` | 上游 release tag，留空表示 latest | 空 |
 | `asset_pattern` | 要处理的 asset 通配符 | `openssh-v*-*.tar.gz` |
-| `force` | 本仓库已有同 tag release 时也重新构建并覆盖 | `false` |
+| `force` | 本仓库已有同 tag release 时也重新构建并覆盖（同步刷新 release notes） | `false` |
 
-## 输出资产
-
-每个上游 `.tar.gz` 生成一个同名 `.tgz`：
+## 目录结构
 
 ```
-<upstream-asset-name>.tgz
+.
+├── .github/workflows/sync-upstream.yml   # GitHub Actions 工作流
+├── scripts/sync-upstream.sh              # 实际执行同步的脚本
+├── universal-install.sh                  # 通用安装脚本（单一维护点）
+├── .gitattributes                        # 强制 LF 行尾
+├── .gitignore                            # 忽略构建产物
+└── README.md
 ```
-
-例如 `openssh-v<version>-<codename>-<arch>.tar.gz` 对应 `openssh-v<version>-<codename>-<arch>.tgz`。具体版本、codename 和架构以最新 Release 为准：
-
-https://github.com/tttrove/openssh-deb-repack/releases/latest
-
-Release 附带 `SHA256SUMS`。每个 tgz 包含上游的全部 deb 和本仓库最新的 `universal-install.sh`（重命名为 `install.sh`）。
-
-`universal-install.sh` 与 `openssh-rpms-repack` 共用同一份实现：自动按目录内的包文件识别 DEB/RPM 包集，包管理器相关逻辑分流，配置校正与重启验收逻辑保持一致。本仓库只发布 Ubuntu deb 包集（amd64 / arm64）。
-
-Ubuntu `bionic` / `focal` / `jammy` / `noble` 解压后执行 `bash install.sh`。Debian 包只做打包存档，脚本的 DEB 分支只识别 Ubuntu，且会因 OS 检查退出。
-
-## 脚本修改的 SSH 配置
-
-安装前脚本先备份 `/etc/ssh/sshd_config` 与 `/etc/pam.d/sshd` 为 `*.before`。安装完成后恢复升级前的 `sshd_config`，再做以下校正（与 RPM 仓库统一）：
-
-| 配置 | 作用 |
-|---|---|
-| `PermitRootLogin yes` | 避免新版本默认 `prohibit-password` 导致 root 无法登录，保证远程运维通道 |
-| `UsePAM yes` | 保持 PAM 账户与会话管理 |
-| `HostKeyAlgorithms +ssh-rsa` | 在默认算法上附加 `ssh-rsa`，兼容旧客户端；`+` 表示附加，不替换默认算法 |
-
-三项强制策略会先删除旧活动行，再统一插入到第一个 `Match` 之前，保证属于全局配置。
-
-同时：
-
-- 删除旧的 `KexAlgorithms`、`HostKeyAlgorithms` 行，避免旧算法清单覆盖新版默认值。
-- 删除所有生效的 `GSSAPI*` 配置行（如 `GSSAPIAuthentication`、`GSSAPICleanupCredentials`、`GSSAPIKexAlgorithms`）。Debian 10.4+ 的 OpenSSH 主包已移除 GSS-API 支持（拆分到独立的 `openssh-client-gssapi` / `openssh-server-gssapi` 包），本包集不含这些模块，保留这些配置会在 `sshd -t` 和安装阶段产生 `Unsupported option GSSAPIAuthentication` 告警。若生产环境确实依赖 GSSAPI 登录，需要另行安装带 GSSAPI 的包、自行编译启用 `--with-gssapi`，或改用 PAM（sssd / pam_krb5）方案。
-- 确保 `sshd_config` 包含 `/etc/ssh/sshd_config.d/*.conf`，并重建 `99-openssh-repack-defaults.conf`，只补充旧配置中缺失的 `PermitRootLogin` / `PasswordAuthentication` / `UsePAM`，不覆盖用户显式配置。
-- 清理 OpenSSH 10 已移除的旧指令（如 `Protocol` 等）；`sshd -t` 遇到 `Bad configuration option` 或 `Unsupported option` 时自动定位并删除对应指令后重试，同时清理 `ssh_config` 中客户端旧指令。
-- 安装 deb 前先清理旧 `sshd_config` 中不被新版识别的指令，避免 dpkg postinst 阶段再次出现 `Unsupported option GSSAPIAuthentication` 告警；原始配置始终保存在 `/etc/ssh/sshd_config.before`。
-- 修复旧 10.6p1 `sshd-keygen.service` 的相对路径问题；`sshd -t` 通过后才重启服务；支持 systemd，以及无 systemd 的容器/chroot 环境直接启动 `sshd` 验收。
-- DEB 分支还处理 `apt-mark hold` 状态、旧 dpkg 不支持 `--no-rename` 时的 deb 修补（xz 重打包），并且只从本地安装 deb，不访问网络。
-
-这些是运维兜底策略，不是密码、密钥或账号凭据；脚本里没有主机地址、用户名或密码。建议先在测试机验证。
-
-> 本项目不是 boypt/openssh-deb 的官方项目，只是基于其 release 重新打包。
 
 ## 首次使用
 
@@ -85,7 +130,6 @@ Ubuntu `bionic` / `focal` / `jammy` / `noble` 解压后执行 `bash install.sh`�
    ```
 
 2. 在 Settings → Actions → General → Workflow permissions 选择 Read and write permissions，否则 `GITHUB_TOKEN` 无法创建 Release。
-
 3. 在 Actions 里手动运行一次，或等定时任务。
 
 工作流使用自带的 `GITHUB_TOKEN`，不需要额外 secret。
@@ -103,19 +147,20 @@ UPSTREAM_REPO=boypt/openssh-deb \
 bash scripts/sync-upstream.sh
 ```
 
-确认 `dist/` 里的文件没问题后，去掉 `DRY_RUN=true` 再运行一次，才会发布 Release。也可以用 `ASSET_PATTERN` 只处理部分资产，例如 `ASSET_PATTERN='openssh-v*-jammy-amd64.tar.gz'`。
+若网络环境需要代理，可先设置 `HTTP_PROXY` / `HTTPS_PROXY`。确认 `dist/` 里的文件没问题后，去掉 `DRY_RUN=true` 再运行一次，才会发布 Release。也可以用 `ASSET_PATTERN` 只处理部分资产，例如 `ASSET_PATTERN='openssh-v*-jammy-amd64.tar.gz'`。
 
 脚本流程：
 
 1. 读取上游最新 tag（或 `UPSTREAM_TAG` 指定的 tag）。
-2. 本仓库已有同 tag 的 Release 时跳过。
+2. 本仓库已有同 tag 的 Release 时跳过（`force=true` 除外）。
 3. 下载匹配 `ASSET_PATTERN` 的 `.tar.gz`，默认全部。
-4. 解压，只留 deb，注入 `universal-install.sh`。
+4. 解压，只留 deb，注入 `universal-install.sh` 为 `install.sh`。
 5. 重打成同名 `.tgz`。
 6. 生成 `SHA256SUMS` 和 release notes；`DRY_RUN=true` 时停止，否则发布 Release。
 
 ## 维护
 
 - 安装逻辑只改 `universal-install.sh`，下次构建自动注入。该脚本与 `openssh-rpms-repack` 共用同一份实现（自动识别 DEB/RPM 包集），同步修改时两边保持一致。
-- 本仓库的 DEB 分支只识别 Ubuntu `bionic` / `focal` / `jammy` / `noble`，Debian 包只做打包存档。只处理部分资产时，手动触发并改 `asset_pattern`，例如 `openssh-v*-jammy-amd64.tar.gz`。
-- Release tag 与上游一致，已存在时跳过；要重建时勾选 `force`。
+- 只处理部分资产时，手动触发并改 `asset_pattern`，例如 `openssh-v*-jammy-amd64.tar.gz`。
+- Release tag 与上游一致，已存在时跳过；要重建时勾选 `force`，覆盖上传后会同步更新 `SHA256SUMS` 和 release notes。
+- 已在 Docker 中基于 Ubuntu 22.04（jammy，amd64）验证统一版脚本升级与 SSH 公钥登录；Ubuntu bionic/focal/noble 由同一脚本按 OS 检查支持，Debian 包仅做打包存档。共享脚本的 RPM 分支已在 EL5/6/7/8/9 与 UOS 20 上验证。
