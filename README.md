@@ -1,8 +1,8 @@
 # OpenSSH DEB 上游包同步
 
-跟踪 [boypt/openssh-deb](https://github.com/boypt/openssh-deb) 的 release，把上游的 `.tar.gz` 包重新打包成带本仓库 `universal-install.sh` 的 `.tgz`，发布到本仓库的 GitHub Release。amd64/arm64、Ubuntu/Debian 都处理。
+跟踪 [boypt/openssh-deb](https://github.com/boypt/openssh-deb) 的 release，把上游的 `.tar.gz` 包重新打包成带本仓库 `universal-install.sh` 的 `.tgz`，发布到本仓库的 GitLab Release（资产存放在 GitLab Generic Package Registry）。amd64/arm64、Ubuntu/Debian 都处理。
 
-本仓库与姊妹项目 [openssh-rpms-repack](https://github.com/tttrove/openssh-rpms-repack) 共用同一份 `universal-install.sh`（自动识别目录内的 DEB/RPM 包集），工作流、输出资产结构、SSH 配置策略和文档结构保持一致；区别只在包格式与适用发行版。
+本仓库与姊妹项目 [openssh-rpms-repack](https://scm.microvideo.cn/gitlab/shiyaof/openssh-rpms-repack) 共用同一份 `universal-install.sh`（自动识别目录内的 DEB/RPM 包集），工作流、输出资产结构、SSH 配置策略和文档结构保持一致；区别只在包格式与适用发行版。
 
 > 本项目不是 boypt/openssh-deb 的官方项目，只是基于其 release 重新打包。
 
@@ -43,7 +43,7 @@ Prebuilt packages are tested and published via GitHub Actions. Other architectur
 
 例如 `openssh-v10.6p2-2_b1-jammy-amd64.tar.gz` 对应 `openssh-v10.6p2-2_b1-jammy-amd64.tgz`。具体版本、codename 和架构以最新 Release 为准：
 
-https://github.com/tttrove/openssh-deb-repack/releases/latest
+https://scm.microvideo.cn/gitlab/shiyaof/openssh-deb-repack/-/releases
 
 Release 附带 `SHA256SUMS`。每个 tgz 包含顶层同名目录，内含上游的全部 deb 以及本仓库最新的 `universal-install.sh`（重命名为 `install.sh`）。
 
@@ -117,22 +117,22 @@ DEB 包集额外行为：
 
 ## 工作流
 
-- 每天 UTC 02:00（北京时间 10:00）检查上游 latest release。
-- 也可在 Actions 里手动运行 `Sync upstream OpenSSH packages`。
+- 每天 UTC 02:00（北京时间 10:00）通过 GitLab Pipeline Schedule 检查上游 latest release。
+- 也可在 GitLab 的 CI/CD → Pipelines → Run pipeline 里手动运行，并填写以下变量。
 
-手动参数：
+手动变量：
 
-| 参数 | 说明 | 默认 |
+| 变量 | 说明 | 默认 |
 |---|---|---|
-| `upstream_tag` | 上游 release tag，留空表示 latest | 空 |
-| `asset_pattern` | 要处理的 asset 通配符 | `openssh-v*-*.tar.gz` |
-| `force` | 本仓库已有同 tag release 时也重新构建并覆盖（同步刷新 release notes） | `false` |
+| `UPSTREAM_TAG` | 上游 release tag，留空表示 latest | 空 |
+| `ASSET_PATTERN` | 要处理的 asset 通配符 | `openssh-v*-*.tar.gz` |
+| `FORCE` | 本仓库已有同 tag release 时也重新构建并覆盖（同步刷新 release notes） | `false` |
 
 ## 目录结构
 
 ```
 .
-├── .github/workflows/sync-upstream.yml   # GitHub Actions 工作流
+├── .gitlab-ci.yml                        # GitLab CI 工作流
 ├── scripts/sync-upstream.sh              # 实际执行同步的脚本
 ├── universal-install.sh                  # 通用安装脚本（单一维护点）
 ├── .gitattributes                        # 强制 LF 行尾
@@ -142,49 +142,57 @@ DEB 包集额外行为：
 
 ## 首次使用
 
-1. 创建 GitHub 仓库，推上去：
+1. 在 GitLab 创建私有仓库，推上去：
 
    ```bash
    git init
    git add .
    git commit -m "Add OpenSSH upstream sync workflow"
    git branch -M main
-   git remote add origin git@github.com:<owner>/<repo>.git
-   git push -u origin main
+   git remote add gitlab ssh://git@scm.microvideo.cn:8022/shiyaof/openssh-deb-repack.git
+   git push -u gitlab main
    ```
 
-2. 在 Settings → Actions → General → Workflow permissions 选择 Read and write permissions，否则 `GITHUB_TOKEN` 无法创建 Release。
-3. 在 Actions 里手动运行一次，或等定时任务。
+2. 在项目 Settings → Access tokens 创建带 `api` 权限的令牌，添加到 Settings → CI/CD → Variables，键为 `GITLAB_TOKEN` 并勾选 Masked。
+3. 在 CI/CD → Pipeline schedules 新建每天 UTC 02:00 的定时任务，或手动 Run pipeline 一次。
 
-工作流使用自带的 `GITHUB_TOKEN`，不需要额外 secret。
+GitLab CI 使用 `GITLAB_TOKEN` 发布 Release 和上传 Generic Package Registry；未配置时回退使用 `CI_JOB_TOKEN`。如果访问 GitHub API 触发限流，可再添加 `GITHUB_TOKEN` 变量（只读访问公开仓库即可）。
 
 ## 本地测试
 
-需要已登录 `gh`。先只构建、不发布：
+需要 `curl`、`jq`、`tar`。先只构建、不发布：
 
 ```bash
-gh auth status
-
 DRY_RUN=true \
-TARGET_REPO=<owner>/<repo> \
 UPSTREAM_REPO=boypt/openssh-deb \
 bash scripts/sync-upstream.sh
 ```
 
-若网络环境需要代理，可先设置 `HTTP_PROXY` / `HTTPS_PROXY`。确认 `dist/` 里的文件没问题后，去掉 `DRY_RUN=true` 再运行一次，才会发布 Release。也可以用 `ASSET_PATTERN` 只处理部分资产，例如 `ASSET_PATTERN='openssh-v*-jammy-amd64.tar.gz'`。
+若网络环境需要代理，可先设置 `HTTP_PROXY` / `HTTPS_PROXY`。确认 `dist/` 里的文件没问题后，设置 GitLab 相关变量并去掉 `DRY_RUN=true` 再运行一次，才会发布 Release：
+
+```bash
+GITLAB_TOKEN=<api token> \
+TARGET_PROJECT_ID=<project id> \
+GITLAB_API_URL=https://scm.microvideo.cn/gitlab/api/v4 \
+GITLAB_PROJECT_URL=https://scm.microvideo.cn/gitlab/shiyaof/openssh-deb-repack \
+UPSTREAM_REPO=boypt/openssh-deb \
+bash scripts/sync-upstream.sh
+```
+
+也可以用 `ASSET_PATTERN` 只处理部分资产，例如 `ASSET_PATTERN='openssh-v*-jammy-amd64.tar.gz'`。
 
 脚本流程：
 
 1. 读取上游最新 tag（或 `UPSTREAM_TAG` 指定的 tag）。
-2. 本仓库已有同 tag 的 Release 时跳过（`force=true` 除外）。
+2. 本仓库已有同 tag 的 Release 时跳过（`FORCE=true` 除外）。
 3. 下载匹配 `ASSET_PATTERN` 的 `.tar.gz`，默认全部。
 4. 解压，只留 deb，注入 `universal-install.sh` 为 `install.sh`。
 5. 重打成同名 `.tgz`。
-6. 生成 `SHA256SUMS` 和 release notes；`DRY_RUN=true` 时停止，否则发布 Release。
+6. 生成 `SHA256SUMS` 和 release notes；`DRY_RUN=true` 时停止，否则上传到 GitLab Generic Package Registry 并发布 GitLab Release。
 
 ## 维护
 
 - 安装逻辑只改 `universal-install.sh`，下次构建自动注入。该脚本与 `openssh-rpms-repack` 共用同一份实现（自动识别 DEB/RPM 包集），同步修改时两边保持一致。
-- 只处理部分资产时，手动触发并改 `asset_pattern`，例如 `openssh-v*-jammy-amd64.tar.gz`。
-- Release tag 与上游一致，已存在时跳过；要重建时勾选 `force`，覆盖上传后会同步更新 `SHA256SUMS` 和 release notes。
+- 只处理部分资产时，手动触发并改 `ASSET_PATTERN`，例如 `openssh-v*-jammy-amd64.tar.gz`。
+- Release tag 与上游一致，已存在时跳过；要重建时设置 `FORCE=true`，覆盖上传后会同步更新 `SHA256SUMS` 和 release notes。
 - 已在 Docker 中基于 Ubuntu 22.04（jammy，amd64）验证统一版脚本升级与 SSH 公钥登录；Ubuntu bionic/focal/noble 由同一脚本按 OS 检查支持，Debian 包仅做打包存档。共享脚本的 RPM 分支已在 EL5/6/7/8/9 与 UOS 20 上验证。
