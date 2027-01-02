@@ -125,6 +125,7 @@ DEB 包集额外行为：
 | `UPSTREAM_TAG` | 上游 release tag，留空表示 latest | 空 |
 | `ASSET_PATTERN` | 要处理的 asset 通配符 | `openssh-v*-*.tar.gz` |
 | `FORCE` | 本仓库已有同 tag release 时也重新构建并覆盖（同步刷新 release notes） | `false` |
+| `GITHUB_DOWNLOAD_PREFIX` | GitHub Release 资产下载代理前缀，留空表示直连 | `https://gh-proxy.org/` |
 
 ## 目录结构
 
